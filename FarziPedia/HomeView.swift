@@ -93,7 +93,7 @@ struct HomeView: View {
                 .disabled(videoId == nil)
                 .opacity(videoId == nil ? 0.5 : 1)
 
-            Text("Every folio is published to the public library at farzi.me. No account, no API key — the server handles Claude for you.")
+            Text("Every folio is published to the public library at farzipedia.com. No account, no API key — the server handles Claude for you.")
                 .font(Theme.serif(13))
                 .foregroundStyle(Theme.inkSoft)
                 .multilineTextAlignment(.center)

@@ -1,5 +1,5 @@
 import SwiftUI
-import WebKit
+@preconcurrency import WebKit
 
 /// Renders a saved codex with the extension's own result page (Web/result.*).
 struct CodexView: View {
@@ -28,7 +28,7 @@ struct CodexView: View {
                         }
                         if let s = store.summary(id) {
                             if let pub = s.publicURL, let url = URL(string: pub) {
-                                Link(destination: url) { Label("Open on farzi.me", systemImage: "globe") }
+                                Link(destination: url) { Label("Open on farzipedia.com", systemImage: "globe") }
                             }
                             if let url = URL(string: s.videoURL) {
                                 Link(destination: url) { Label("Watch on YouTube", systemImage: "play.rectangle") }

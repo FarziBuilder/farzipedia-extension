@@ -1,13 +1,21 @@
 import Foundation
 
-// All Claude requests go through farzi.me's server-side proxy, which holds the
-// Anthropic API key. Same backend the Chrome extension uses.
-//
-// Point at the canonical host (www.farzi.me) to skip the apex→www redirect.
+// All Claude requests go through FarziPedia's server-side proxy, which holds
+// the Anthropic API key, and folios are published to the same server. Same
+// backend and request shape as the Chrome extension (v0.5.5).
 enum Config {
-    static let baseURL = URL(string: "https://www.farzi.me")!
-    static let model = "claude-sonnet-4-5"
-    static let maxTokens = 8000
+    /// Tried in order by ClaudeClient.base(); the first that answers the API
+    /// directly wins. www.farzipedia.com isn't listed: it only redirects to
+    /// the apex, and a POST through a 301 comes out as a GET.
+    static let hosts = [
+        URL(string: "https://farzipedia.com")!,
+        URL(string: "https://farzipedia.onrender.com")!,  // Render's own address, the safety net
+    ]
+    /// The proxy only serves this model (its PROXY_MODELS setting).
+    static let model = "claude-opus-4-8"
+    /// Thinking tokens count against max_tokens; the proxy allows up to 32000.
+    static let maxTokens = 32000
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
 }
 
 /// Error with a human-readable message, shown as-is in the UI.

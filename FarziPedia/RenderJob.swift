@@ -126,7 +126,7 @@ final class RenderJob: ObservableObject {
             }
             webView.stopLoading()
 
-            // ---------- 5. Claude (via farzi.me proxy) ----------
+            // ---------- 5. Claude (via FarziPedia's proxy) ----------
             update("asking Claude to write the post (\(frames.count) frames)", 0.78)
             var blog = try await ClaudeClient.generateBlogWithRetry(transcript: tr.snippets, frames: frames, meta: meta)
 
@@ -144,13 +144,13 @@ final class RenderJob: ObservableObject {
             try store.save(id: jobId, blog: blog, frames: frames, meta: meta,
                            heroTimestamp: (blog["hero_timestamp"] as? NSNumber)?.doubleValue)
 
-            // ---------- 6. Publish to farzi.me (non-fatal) ----------
-            update("publishing to farzi.me", 0.96)
+            // ---------- 6. Publish to farzipedia.com (non-fatal) ----------
+            update("publishing to farzipedia.com", 0.96)
             do {
                 let url = try await ClaudeClient.uploadFolio(blog: blog, frames: frames, jobId: jobId)
                 store.setPublicURL(id: jobId, url: url.absoluteString)
             } catch {
-                warn("Couldn't publish to farzi.me (\(error.localizedDescription.prefix(120))). The post is still saved on this phone.")
+                warn("Couldn't publish to farzipedia.com (\(error.localizedDescription.prefix(120))). The post is still saved on this phone.")
             }
 
             update("done", 1)

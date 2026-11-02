@@ -7,16 +7,43 @@ Paste a YouTube link, tap **Render the Codex**, and the app:
 1. Opens the video in a built-in web view (m.youtube.com).
 2. Reads the transcript from the page.
 3. Seeks to ~15–25 moments and grabs a frame at each one.
-4. Sends transcript + frames to Claude through the farzi.me proxy (same prompt as the extension, no API key needed).
-5. Saves the codex on the phone and publishes it to farzi.me.
+4. Sends transcript + frames to Claude through FarziPedia's proxy at farzipedia.com (same prompt, model and
+   schema as extension v0.5.5; no API key needed).
+5. Saves the codex on the phone and publishes it to farzipedia.com.
 
 Saved codices appear in **Thy Library** on the home screen. Each one can be shared as PDF or Markdown.
+
+## Get the code
+
+The app lives on the `ios-app` branch of the extension's repo. The branch has its own history, separate from
+the extension's `main`, so check it out into its own folder:
+
+```bash
+git clone -b ios-app https://github.com/FarziBuilder/farzipedia-extension.git farzipedia-iphone
+```
+
+Or, from an existing clone of the extension: `git worktree add ../farzipedia-iphone ios-app`.
+
+## Run it in the Simulator
+
+Open `FarziPedia.xcodeproj`, pick an iPhone simulator, press **Run** (⌘R). From the command line:
+
+```bash
+xcodebuild -project FarziPedia.xcodeproj -scheme FarziPedia -sdk iphonesimulator \
+  -destination 'platform=iOS Simulator,name=iPhone 16 Pro' -derivedDataPath build build
+xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/FarziPedia.app
+xcrun simctl launch booted me.farzi.FarziPedia
+```
+
+Debug builds can talk to a local copy of the backend instead of farzipedia.com:
+`xcrun simctl spawn booted defaults write me.farzi.FarziPedia FPBaseURL http://127.0.0.1:8000`
+(`defaults delete me.farzi.FarziPedia FPBaseURL` to undo).
 
 ## Run it on your iPhone
 
 Needs a Mac with Xcode 16 or newer, and iOS 17+ on the phone.
 
-1. Copy this `farzipedia-ios` folder to the Mac.
+1. Get the code (above).
 2. Open `FarziPedia.xcodeproj`.
 3. Click the **FarziPedia** target → **Signing & Capabilities** → pick your Team (a free Apple ID works for your own phone).
    If Xcode says the bundle ID is taken, change `me.farzi.FarziPedia` to something unique.
@@ -33,7 +60,7 @@ FarziPedia/
 ├── RenderView.swift      live progress; shows the YouTube page while capturing
 ├── RenderJob.swift       the pipeline (port of the extension's runJob)
 ├── Planner.swift         cue-driven timestamp picking (port of planner.js)
-├── ClaudeClient.swift    farzi.me proxy call + folio upload (port of analyzer.js)
+├── ClaudeClient.swift    farzipedia.com proxy call + folio upload (port of analyzer.js)
 ├── CodexStore.swift      saved codices in Documents/codices/
 ├── CodexView.swift       reader + PDF / Markdown share
 ├── Theme.swift           parchment colours, wordmark, button style
@@ -46,9 +73,11 @@ FarziPedia/
 ## Known limits
 
 - **Keep the app open during capture.** Frames come from the on-screen player.
-- **Transcripts are the fragile step.** YouTube now signs caption requests with a token. The app catches the
-  player's own caption request first, then falls back to three other methods. If all fail you get an error
-  naming each one.
+- **Transcripts are the fragile step.** YouTube only answers caption requests that carry a token its own player
+  mints. The app gets the player to make one such request, then rewrites it to the English track (or to
+  YouTube's English translation when there's no English track). On iOS the player can sit idle with captions
+  "on", so the app reloads its captions module to wake it. Fallbacks follow; if all fail, the error names each
+  one.
 - **Frame grab** tries reading the video pixels directly first. If iOS blocks that, it screenshots the player
   area instead (lower resolution, roughly the phone's screen width).
 - Ads: tap "Skip" in the player shown on the render screen; the app waits.

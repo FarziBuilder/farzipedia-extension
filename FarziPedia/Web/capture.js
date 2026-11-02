@@ -19,13 +19,16 @@
   // ==========================================================================
   const captured = [];
   const isTimedtext = (u) => typeof u === 'string' && u.includes('/api/timedtext');
+  // Keep every request in resource timing: the default 250-entry buffer fills
+  // up on a YouTube page and would hide the player's caption URL.
+  try { performance.setResourceTimingBufferSize(2000); } catch {}
 
   // Bound, so our own direct calls don't throw "Illegal invocation".
   const origFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     const p = origFetch.apply(this, arguments);
     try {
-      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const url = (input && input.url) || String(input || '');
       if (isTimedtext(url)) {
         p.then(res => res.clone().text())
          .then(text => captured.push({ url, text }))
@@ -93,19 +96,30 @@
   }
 
   // ==========================================================================
-  //   Caption parsing (verbatim from the extension)
+  //   Caption parsing (from the extension, v0.5.4)
   // ==========================================================================
-  function withFmt(baseUrl, fmt) {
-    const stripped = baseUrl.replace(/([?&])fmt=[^&]*&?/g, (m, p1) => p1 === '?' ? '?' : '').replace(/[?&]$/, '');
-    const sep = stripped.includes('?') ? '&' : '?';
-    return fmt ? `${stripped}${sep}fmt=${fmt}` : stripped;
+  /** Set (or, for null/'', delete) query params on a URL. */
+  function withQuery(baseUrl, params) {
+    const u = new URL(baseUrl, location.href);
+    for (const [k, v] of Object.entries(params)) {
+      if (v == null || v === '') u.searchParams.delete(k);
+      else u.searchParams.set(k, v);
+    }
+    return u.toString();
   }
 
+  /** Decode the HTML entities YouTube uses in caption XML and page titles.
+   * One pass, so "&amp;lt;" stays "&lt;" instead of being decoded twice. */
   function decodeHtmlEntities(s) {
-    return (s || '')
-      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'")
-      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)));
+    const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+    return (s || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, ent) => {
+      if (ent[0] === '#') {
+        const hex = ent[1] === 'x' || ent[1] === 'X';
+        const cp = parseInt(ent.slice(hex ? 2 : 1), hex ? 16 : 10);
+        return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      return named[ent.toLowerCase()] ?? m;
+    });
   }
 
   function parseXmlCaptions(xml) {
@@ -158,11 +172,21 @@
     return [...tracks].sort((a, b) => score(b) - score(a));
   }
 
+  /** A caption URL's language: the translation target if any, else the track's. */
+  function langOf(u) {
+    try {
+      const q = new URL(u, location.href).searchParams;
+      return q.get('tlang') || q.get('lang') || '';
+    } catch { return ''; }
+  }
+
+  /** The fullest caption response the player fetched, English first. */
   function bestCaptured() {
-    let best = [];
+    let best = [], bestScore = 0;
     for (const c of captured) {
       const s = parseAnyCaptions(c.text);
-      if (s.length > best.length) best = s;
+      const score = s.length + (/^en\b/i.test(langOf(c.url)) ? 1e6 : 0);
+      if (s.length && score > bestScore) { best = s; bestScore = score; }
     }
     return best;
   }
@@ -266,35 +290,120 @@
     return snippets;
   }
 
-  /** Layers: player-captured timedtext → direct timedtext → turn captions on → InnerTube. */
+  /** Caption URLs the page has requested for this video, oldest first. */
+  function timedtextUrls() {
+    const vid = new URLSearchParams(location.search).get('v') || '';
+    const urls = captured.map(c => c.url)
+      .concat(performance.getEntriesByType('resource').map(e => e.name))
+      .filter(u => {
+        if (!isTimedtext(u)) return false;
+        const v = new URL(u, location.href).searchParams.get('v');
+        return !vid || !v || v === vid;
+      });
+    return [...new Set(urls)];
+  }
+
+  /**
+   * Port of the extension's fetchTranscriptViaPlayer() (v0.5.3/v0.5.4), made
+   * sturdier for the mobile player. /api/timedtext only answers requests that
+   * carry a proof-of-origin ("pot") token, which only the page's own player
+   * can mint. The token isn't tied to a language, so: get the player to make
+   * one signed caption request (any track), then rewrite that URL to the best
+   * track — English first, else translated to English — and fetch it as
+   * json3. Waiting for the player to request the best track itself isn't
+   * enough: muted autoplay switches on the first track in the list (often
+   * Arabic), and the player skips the request for a track it has cached.
+   */
+  async function fetchTranscriptViaPlayer() {
+    const player = document.getElementById('movie_player');
+    if (!player || typeof player.loadModule !== 'function') throw new Error('no #movie_player with a loadModule API');
+    // The caption and pot machinery only wakes up once playback has started.
+    const v = video();
+    if (v && v.paused) { v.muted = true; try { await v.play(); } catch {} }
+
+    player.loadModule('captions');
+    let tracklist = [];
+    for (let i = 0; i < 12 && !tracklist.length; i++) {
+      try { tracklist = player.getOption('captions', 'tracklist', { includeAsr: true }) || []; } catch {}
+      if (!tracklist.length) { try { tracklist = player.getOption('captions', 'tracklist') || []; } catch {} }
+      if (!tracklist.length) await sleep(250);
+    }
+    const track = rankTracks(tracklist)[0] || null;
+    // Selecting a track makes the player fetch it, with a pot, unless cached.
+    if (track) { try { player.setOption('captions', 'track', track); } catch {} }
+
+    // On iOS the captions module can sit idle with a track selected and
+    // nothing requested (it may expect captions from the SABR stream).
+    // Reloading the module and selecting the language again makes the player
+    // fetch the track from /api/timedtext, so do that if nothing shows up.
+    const reload = async () => {
+      try { player.unloadModule('captions'); } catch {}
+      await sleep(300);
+      try { player.loadModule('captions'); } catch {}
+      await sleep(300);
+      if (track) { try { player.setOption('captions', 'track', { languageCode: track.languageCode }); } catch {} }
+    };
+    const signed = () => timedtextUrls().filter(u => new URL(u, location.href).searchParams.get('pot'));
+    for (let i = 0; i < 40 && !signed().length; i++) {
+      if (i === 8 || i === 24) await reload();
+      await sleep(500);
+    }
+    const urls = signed().reverse().slice(0, 3);
+    const where = `${tracklist.length} tracks, best ${track ? track.languageCode + (track.kind === 'asr' ? ' (auto)' : '') : 'none'}`;
+    if (!urls.length) {
+      throw new Error(`no signed caption request from the player in 20s (${where}, ${timedtextUrls().length} unsigned)`);
+    }
+
+    // For each signed URL: first rewritten to the best track, then as it was.
+    // A request made around an ad can come back empty, so try a few.
+    let lastError = '';
+    for (const url of urls) {
+      const variants = [];
+      if (track) {
+        variants.push({ lang: track.languageCode, kind: track.kind === 'asr' ? 'asr' : null, name: null,
+                        fmt: 'json3', tlang: /^en\b/i.test(track.languageCode) ? null : 'en' });
+      }
+      variants.push({ fmt: 'json3', tlang: /^en\b/i.test(langOf(url)) ? null : 'en' });
+      for (const params of variants) {
+        const r = await origFetch(withQuery(url, params), { credentials: 'include' });
+        const body = r.ok ? await r.text() : '';
+        const s = parseAnyCaptions(body);
+        if (s.length) return s;
+        lastError = r.ok ? `empty response (${body.length} bytes)` : `HTTP ${r.status}`;
+      }
+    }
+    throw new Error(`${lastError}; ${where}, ${urls.length} signed request${urls.length > 1 ? 's' : ''} tried`);
+  }
+
+  /** Layers: player captions (pot-aware) → whatever the player fetched → timedtext baseUrls → InnerTube. */
   async function fetchTranscript() {
     const errors = [];
     const pr = playerResponse();
     if (!pr) throw new Error('Player data disappeared.');
 
-    // Layer 0: anything the player already fetched.
-    let s = bestCaptured();
-    if (s.length >= 8) return { snippets: s, source: 'captured' };
-
-    // Layer 0b: re-fetch the player's own signed (pot=) caption URL.
-    const signed = performance.getEntriesByType('resource')
-      .map(e => e.name).filter(u => isTimedtext(u) && u.includes('pot='));
-    for (const u of signed) {
-      try {
-        const r = await origFetch(u, { credentials: 'include' });
-        s = parseAnyCaptions(await r.text());
-        if (s.length >= 8) return { snippets: s, source: 'signed-refetch' };
-      } catch {}
+    // Layer 0: the player's own caption fetch, best track first.
+    let s = [];
+    try {
+      s = await fetchTranscriptViaPlayer();
+      if (s.length >= 8) return { snippets: s, source: 'player-pot' };
+      errors.push(`player: only ${s.length} snippets`);
+    } catch (e) {
+      errors.push('player: ' + (e?.message || e));
     }
 
-    // Layer 1: caption track baseUrls.
+    // Layer 1: any caption response the player fetched (maybe not English).
+    s = bestCaptured();
+    if (s.length >= 8) return { snippets: s, source: 'captured' };
+
+    // Layer 2: caption track baseUrls. Without a pot token these come back
+    // empty now, so only try the best few instead of every translation.
     const tracks = rankTracks(pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks || []);
     if (!tracks.length) errors.push('no captionTracks listed');
-    for (const track of tracks) {
+    for (const track of tracks.slice(0, 3)) {
       const useTlang = track.languageCode && track.languageCode !== 'en';
       for (const fmt of ['json3', 'srv3', '']) {
         try {
-          const url = withFmt(track.baseUrl, fmt) + (useTlang ? '&tlang=en' : '');
+          const url = withQuery(track.baseUrl, { fmt, ...(useTlang ? { tlang: 'en' } : {}) });
           const r = await origFetch(url, { credentials: 'include' });
           if (!r.ok) continue;
           s = parseAnyCaptions(await r.text());
@@ -302,30 +411,7 @@
         } catch {}
       }
     }
-    if (tracks.length) errors.push(`timedtext: ${tracks.length} tracks empty`);
-
-    // Layer 2: ask the player to turn captions on, then wait for its request.
-    if (tracks.length) {
-      try {
-        const p = document.getElementById('movie_player');
-        const v = document.querySelector('video');
-        if (v) { v.muted = true; try { await v.play(); } catch {} }
-        try { p?.loadModule?.('captions'); } catch {}
-        try { p?.setOption?.('captions', 'track', { languageCode: tracks[0].languageCode }); } catch {}
-        try { p?.toggleSubtitlesOn?.(); } catch {}
-        for (let i = 0; i < 16; i++) {
-          await sleep(500);
-          s = bestCaptured();
-          if (s.length >= 8) break;
-        }
-        try { p?.unloadModule?.('captions'); } catch {}
-        if (v) v.pause();
-        if (s.length) return { snippets: s, source: 'captured-after-toggle' };
-        errors.push('player caption request not seen');
-      } catch (e) {
-        errors.push('caption toggle: ' + (e?.message || e));
-      }
-    }
+    if (tracks.length) errors.push(`timedtext: best ${Math.min(3, tracks.length)} of ${tracks.length} tracks empty`);
 
     // Layer 3: InnerTube.
     try {
