@@ -114,7 +114,7 @@ when relevant material was on screen. Captions describe what's actually shown
     /// (a redirect doesn't count), cached once one answers.
     @MainActor static func base() async -> URL {
         #if DEBUG
-        // Local testing: xcrun simctl spawn booted defaults write me.farzi.FarziPedia FPBaseURL http://127.0.0.1:8000
+        // Local testing: xcrun simctl spawn booted defaults write com.farzipedia.FarziPedia FPBaseURL http://127.0.0.1:8000
         if let s = UserDefaults.standard.string(forKey: "FPBaseURL"), let u = URL(string: s) { return u }
         #endif
         if let resolvedBase { return resolvedBase }

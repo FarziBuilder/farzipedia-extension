@@ -54,52 +54,62 @@ struct HomeView: View {
         }
     }
 
+    /// Title page: inscription, wordmark, motto, ornament, then the link field.
     private var header: some View {
-        VStack(spacing: 14) {
-            Wordmark(size: 34)
-                .padding(.top, 24)
-            Text("de pictura mota — illuminata")
-                .font(Theme.serif(16).italic())
+        VStack(spacing: 0) {
+            Text("Veni · Vidi · Vici")
+                .font(Theme.serif(12, .semibold))
+                .tracking(4)
+                .textCase(.uppercase)
+                .foregroundStyle(Theme.sepia)
+                .padding(.top, 28)
+            Wordmark(size: 36)
+                .padding(.top, 12)
+            Text("Peccare Audacter")
+                .font(Theme.serif(19).italic())
                 .foregroundStyle(Theme.inkSoft)
+                .padding(.top, 6)
+            OrnamentRule()
+                .padding(.top, 18)
+                .padding(.bottom, 22)
 
-            HStack {
-                TextField("Paste a YouTube link", text: $link)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .submitLabel(.go)
-                    .onSubmit(render)
-                    .font(Theme.serif(17))
-                    .foregroundStyle(Theme.ink)
-                PasteButton(payloadType: String.self) { strings in
-                    if let s = strings.first { link = s }
+            VStack(spacing: 14) {
+                linkField
+                if !link.isEmpty && videoId == nil {
+                    Text("FarziPedia can't read that link yet.")
+                        .font(Theme.serif(14))
+                        .foregroundStyle(Theme.vermillion)
                 }
-                .labelStyle(.iconOnly)
-                .buttonBorderShape(.capsule)
-                .tint(Theme.sepia)
+                Button("Render the Codex", action: render)
+                    .buttonStyle(WaxButtonStyle())
+                    .disabled(videoId == nil)
+                    .opacity(videoId == nil ? 0.5 : 1)
             }
-            .padding(12)
-            .background(Theme.parchmentLight, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.sepia.opacity(0.35)))
-
-            if !link.isEmpty && videoId == nil {
-                Text("That doesn't look like a YouTube link.")
-                    .font(Theme.serif(14))
-                    .foregroundStyle(Theme.vermillion)
-            }
-
-            Button("Render the Codex", action: render)
-                .buttonStyle(WaxButtonStyle())
-                .disabled(videoId == nil)
-                .opacity(videoId == nil ? 0.5 : 1)
-
-            Text("Every folio is published to the public library at farzipedia.com. No account, no API key — the server handles Claude for you.")
-                .font(Theme.serif(13))
-                .foregroundStyle(Theme.inkSoft)
-                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 8)
+    }
+
+    private var linkField: some View {
+        HStack {
+            TextField("Paste a video link", text: $link)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .submitLabel(.go)
+                .onSubmit(render)
+                .font(Theme.serif(17))
+                .foregroundStyle(Theme.ink)
+            PasteButton(payloadType: String.self) { strings in
+                if let s = strings.first { link = s }
+            }
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.sepia)
+        }
+        .padding(12)
+        .background(Theme.parchmentLight, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.sepia.opacity(0.35)))
     }
 
     private func render() {

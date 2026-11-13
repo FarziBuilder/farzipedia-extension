@@ -48,7 +48,7 @@ final class RenderJob: ObservableObject {
         warnings = []
         startedAt = Date()
         guard let videoId = YouTubeLink.videoId(from: input) else {
-            state = .failed("That doesn't look like a YouTube link.")
+            state = .failed("FarziPedia can't read that link yet.")
             return
         }
         UIApplication.shared.isIdleTimerDisabled = true

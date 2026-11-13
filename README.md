@@ -32,12 +32,12 @@ Open `FarziPedia.xcodeproj`, pick an iPhone simulator, press **Run** (⌘R). Fro
 xcodebuild -project FarziPedia.xcodeproj -scheme FarziPedia -sdk iphonesimulator \
   -destination 'platform=iOS Simulator,name=iPhone 16 Pro' -derivedDataPath build build
 xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/FarziPedia.app
-xcrun simctl launch booted me.farzi.FarziPedia
+xcrun simctl launch booted com.farzipedia.FarziPedia
 ```
 
 Debug builds can talk to a local copy of the backend instead of farzipedia.com:
-`xcrun simctl spawn booted defaults write me.farzi.FarziPedia FPBaseURL http://127.0.0.1:8000`
-(`defaults delete me.farzi.FarziPedia FPBaseURL` to undo).
+`xcrun simctl spawn booted defaults write com.farzipedia.FarziPedia FPBaseURL http://127.0.0.1:8000`
+(`defaults delete com.farzipedia.FarziPedia FPBaseURL` to undo).
 
 ## Run it on your iPhone
 
@@ -46,7 +46,7 @@ Needs a Mac with Xcode 16 or newer, and iOS 17+ on the phone.
 1. Get the code (above).
 2. Open `FarziPedia.xcodeproj`.
 3. Click the **FarziPedia** target → **Signing & Capabilities** → pick your Team (a free Apple ID works for your own phone).
-   If Xcode says the bundle ID is taken, change `me.farzi.FarziPedia` to something unique.
+   If Xcode says the bundle ID is taken, change `com.farzipedia.FarziPedia` to something unique.
 4. Plug in the iPhone, pick it as the run destination, press **Run** (⌘R).
 5. First time only, on the phone: Settings → General → VPN & Device Management → trust your developer certificate.
    With a free Apple ID the app must be re-installed from Xcode every 7 days.

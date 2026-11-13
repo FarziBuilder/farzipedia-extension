@@ -31,6 +31,24 @@ struct Wordmark: View {
     }
 }
 
+/// A hairline that fades out at both ends, with a fleuron in the middle (the website's ornament rule).
+struct OrnamentRule: View {
+    var glyph = "❧"
+
+    var body: some View {
+        HStack(spacing: 12) {
+            LinearGradient(colors: [Theme.sepia.opacity(0), Theme.sepia.opacity(0.55)], startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1)
+            Text(glyph)
+                .font(Theme.serif(18))
+                .foregroundStyle(Theme.vermillion)
+            LinearGradient(colors: [Theme.sepia.opacity(0.55), Theme.sepia.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                .frame(height: 1)
+        }
+        .frame(maxWidth: 240)
+    }
+}
+
 struct ParchmentBackground: View {
     var body: some View {
         ZStack {
