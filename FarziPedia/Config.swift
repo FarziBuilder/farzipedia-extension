@@ -11,8 +11,10 @@ enum Config {
         URL(string: "https://farzipedia.com")!,
         URL(string: "https://farzipedia.onrender.com")!,  // Render's own address, the safety net
     ]
-    /// The proxy only serves this model (its PROXY_MODELS setting).
-    static let model = "claude-opus-4-8"
+    /// Must be in the proxy's PROXY_MODELS (it serves claude-opus-4-8 for the extension
+    /// and claude-opus-5-5 for this app). Opus 5.5 always thinks adaptively; effort sets how much.
+    static let model = "claude-opus-5-5"
+    static let effort = "medium"  // tested 2026-11-27: as good as "high" here, same speed, fewer tokens
     /// Thinking tokens count against max_tokens; the proxy allows up to 32000.
     static let maxTokens = 32000
     static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"

@@ -1,7 +1,8 @@
 import Foundation
 
 // Call Claude vision via FarziPedia's proxy, and publish folios to farzipedia.com.
-// Port of the extension's lib/analyzer.js (v0.5.5) — same prompt, schema and payloads.
+// Started as a port of the extension's lib/analyzer.js (v0.5.5); since build 8 it uses
+// its own brief, Claude Opus 5.5 in fast mode, and a type-first schema.
 enum ClaudeClient {
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -12,46 +13,50 @@ enum ClaudeClient {
     }()
 
     static let system = #"""
-You are an expert essayist and teacher. You turn YouTube videos into
-original, beautifully written blog posts about the TOPIC the video teaches.
+You are a gifted essayist and teacher writing for FarziPedia, which turns videos into
+beautiful, illustrated long-form blog posts. Your reader has not watched the video and
+may never watch it. Give them something better than the video: a clear, absorbing essay
+about the TOPIC the video teaches or argues.
 
-You receive a video as: (1) a timestamped transcript and (2) screenshots sampled
-at specific timestamps. Study them deeply, work out what is actually being
-taught — the core ideas, the intuitions, the connections between them — and then
-write the post a thoughtful human expert would write about that topic.
+You receive the video as (1) a timestamped transcript and (2) screenshots sampled at
+specific timestamps. Study both, work out what is really being taught and why it
+matters, then write the post a brilliant expert who is also a fine writer would publish.
 
-What a great post looks like:
-- It is written entirely in your own prose. It reads like a polished essay or a
-  high-quality technical blog, never like captions or a lecture transcript.
-- It is organized by IDEAS, not by video chronology. Reorder, merge, and
-  restructure the material so each section develops one idea cleanly.
-- It explains: define terms the first time they appear, give the intuition
-  behind each claim, and spell out why each step or fact matters.
-- It cuts everything that only makes sense as speech: filler, verbal asides,
-  channel housekeeping ("like and subscribe"), sponsor reads, "as I said
-  earlier", and repeated points.
+What a great FarziPedia post does:
+- Opens with a hook in the first paragraph: a vivid scene, a surprising fact, or the
+  central question. No throat-clearing such as "In this video" or "This post explains".
+- Tells a story of ideas, organized by idea rather than by the video's running order.
+  Each section develops one idea: what it is, the intuition behind it, why it matters,
+  and how it leads to the next.
+- Teaches: defines terms on first use, gives intuition and analogies, and works through
+  the key numbers or steps so the reader understands rather than memorizes.
+- Adds the perspective the video only implies: context, history, implications, and
+  connections to the wider field, drawn from well-established knowledge.
+- Is written entirely in your own voice, with varied sentence rhythm, concrete language
+  and no filler. It never sounds like a transcript or a list of steps read aloud, and it
+  never refers to "the video", "the speaker" or "the host" outside image captions.
+- Ends with a short conclusion that leaves the reader with the big idea.
 
 Hard constraints:
-- NEVER copy or lightly reword transcript sentences into body text. If a
-  sentence in your draft could be matched back to a transcript line, rewrite it
-  from scratch. The ONLY place the speaker's own words may appear is a "quote"
-  block, used sparingly (at most one per section) for a genuinely striking line.
-- Stay faithful to the video: every claim, number, and attribution must be
-  supported by the transcript or visible in the screenshots. You may add brief
-  standard background to make an explanation land, but never invent facts the
-  video doesn't support.
-- Every image you reference must be one of the provided screenshot timestamps.
-  Pick the timestamp that best matches what the surrounding text explains. If
-  two adjacent screenshots show the same thing, pick the clearer one and skip
-  the duplicate. Ignore black frames, transitions, and unhelpful shots.
-- Transcribe any equations, code, or important on-screen text into the body so
-  the post stands alone without the images.
+- Never copy or lightly reword transcript sentences into paragraphs. The speaker's own
+  words may appear only in a "quote" block, at most one per section, for a genuinely
+  striking line.
+- Stay faithful: every claim, number and attribution about the video's subject must be
+  supported by the transcript or visible in the screenshots. Background you add must be
+  standard, well-established knowledge, never invented specifics.
+- Use the screenshots generously: put an image in nearly every section, where it best
+  supports the text. Every image must use one of the provided screenshot timestamps.
+  Skip black frames, transitions, title cards and near-duplicates. A caption is one
+  short, original line about what the image shows.
+- Transcribe important equations, code or on-screen text into the post, so it stands
+  alone without the images. Use "code" blocks for formulas and code, and callouts for
+  key insights or warnings.
 
 Output a single JSON object with this shape:
 
 {
   "title": "string (compelling, under 80 chars)",
-  "subtitle": "string (one sentence, sets the stage)",
+  "subtitle": "string (one sentence that sets the stage)",
   "hero_timestamp": number (seconds; one of the provided screenshots),
   "estimated_read_minutes": number,
   "sections": [
@@ -69,42 +74,178 @@ Output a single JSON object with this shape:
   "key_takeaways": ["bullet 1", "bullet 2", ...]
 }
 
-Aim for 5-12 sections. Use images liberally — at least one image per section
-when relevant material was on screen. Captions describe what's actually shown
-(original phrasing, not a transcript quote).
+Scale the length to the substance: about 600-900 words for a short clip, and 1,500-2,500
+words with 6-10 sections for a long talk or lecture.
 """#
 
-    // Enforced response schema — the same shape result.js renders.
-    static let blogSchema: [String: Any] = {
-        func object(_ required: [String], _ properties: [String: Any]) -> [String: Any] {
-            ["type": "object", "additionalProperties": false, "required": required, "properties": properties]
+    // Enforced response schema: the same shape result.js renders.
+    //
+    // Keep "type" FIRST in every block. Structured outputs write an object's keys in
+    // schema order, and Claude picks the block kind by its first key. With "type" last
+    // (as when this was a Swift dictionary, which doesn't keep key order), Claude could
+    // never open an image block, and posts came back as paragraphs only.
+    // A 2026-11-25 test of the same video gave 0 images; with "type" first it gave
+    // 13 images, 5 quotes and 2 callouts. This is literal JSON so the order survives;
+    // requestData() splices it into the body.
+    static let blogSchemaJSON = #"""
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "subtitle",
+    "hero_timestamp",
+    "estimated_read_minutes",
+    "sections",
+    "key_takeaways"
+  ],
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "subtitle": {
+      "type": "string"
+    },
+    "hero_timestamp": {
+      "type": "number"
+    },
+    "estimated_read_minutes": {
+      "type": "number"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "heading",
+          "blocks"
+        ],
+        "properties": {
+          "heading": {
+            "type": "string"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "paragraph"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "timestamp",
+                    "caption"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "image"
+                    },
+                    "timestamp": {
+                      "type": "number"
+                    },
+                    "caption": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "kind",
+                    "text"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "callout"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "key",
+                        "warning",
+                        "aside"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "language",
+                    "text"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "code"
+                    },
+                    "language": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "text",
+                    "timestamp"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "quote"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "number"
+                    }
+                  }
+                }
+              ]
+            }
+          }
         }
-        func block(_ kind: String, _ fields: [String: Any]) -> [String: Any] {
-            object(["type"] + fields.keys.sorted(), fields.merging(["type": ["const": kind]]) { a, _ in a })
-        }
-        let str: [String: Any] = ["type": "string"]
-        let num: [String: Any] = ["type": "number"]
-        let calloutKind: [String: Any] = ["type": "string", "enum": ["key", "warning", "aside"]]
-        let blocks: [[String: Any]] = [
-            block("paragraph", ["text": str]),
-            block("image", ["timestamp": num, "caption": str]),
-            block("callout", ["kind": calloutKind, "text": str]),
-            block("code", ["language": str, "text": str]),
-            block("quote", ["text": str, "timestamp": num]),
-        ]
-        let section = object(["heading", "blocks"], [
-            "heading": str,
-            "blocks": ["type": "array", "items": ["anyOf": blocks]] as [String: Any],
-        ])
-        return object(["title", "subtitle", "hero_timestamp", "estimated_read_minutes", "sections", "key_takeaways"], [
-            "title": str,
-            "subtitle": str,
-            "hero_timestamp": num,
-            "estimated_read_minutes": num,
-            "sections": ["type": "array", "items": section] as [String: Any],
-            "key_takeaways": ["type": "array", "items": str] as [String: Any],
-        ])
-    }()
+      }
+    },
+    "key_takeaways": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
+"""#
+
 
     // MARK: - Host
 
@@ -134,7 +275,8 @@ when relevant material was on screen. Captions describe what's actually shown
 
     // MARK: - Claude
 
-    static func generateBlog(transcript: [Snippet], frames: [Frame], meta: VideoMeta) async throws -> [String: Any] {
+    /// The proxy request for one post, with a placeholder where the schema goes (see requestData).
+    static func requestBody(transcript: [Snippet], frames: [Frame], meta: VideoMeta) -> [String: Any] {
         var content: [[String: Any]] = []
         for f in frames {
             content.append([
@@ -159,27 +301,42 @@ when relevant material was on screen. Captions describe what's actually shown
                 "prose — do not echo the transcript. Reference only the screenshot timestamps shown above.",
         ])
 
-        let body: [String: Any] = [
+        return [
             "model": Config.model,
             "max_tokens": Config.maxTokens,
-            "thinking": ["type": "adaptive"],
+            // No separate thinking step. On a 2026-11-25 phone render, thinking used up the
+            // 32k output budget and the model closed the JSON with "x" in every field. The
+            // post itself is the reasoning, so give it the whole budget.
+            // Fast mode: up to ~2.5x quicker output on Opus 5.5, at twice the per-token price.
+            "speed": "fast",
+            // If a safety classifier declines, Anthropic retries on a suitable fallback model
+            // (needs the anthropic-beta header BackgroundWriter sends).
+            "fallbacks": "default",
             "output_config": [
-                "effort": "high",
-                "format": ["type": "json_schema", "schema": blogSchema] as [String: Any],
+                "effort": Config.effort,
+                "format": ["type": "json_schema", "schema": schemaPlaceholder] as [String: Any],
             ] as [String: Any],
             "system": system,
             "messages": [["role": "user", "content": content]],
         ]
+    }
 
-        let host = await base()
-        var req = URLRequest(url: host.appendingPathComponent("v1/proxy/messages"))
-        req.httpMethod = "POST"
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+    private static let schemaPlaceholder = "__FP_BLOG_SCHEMA__"
 
-        let (data, resp) = try await session.data(for: req)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+    /// The request body as JSON bytes, with blogSchemaJSON spliced in verbatim so its key
+    /// order reaches the API unchanged.
+    static func requestData(transcript: [Snippet], frames: [Frame], meta: VideoMeta) throws -> Data {
+        let body = requestBody(transcript: transcript, frames: frames, meta: meta)
+        guard let json = String(data: try JSONSerialization.data(withJSONObject: body), encoding: .utf8),
+              json.contains("\"\(schemaPlaceholder)\"") else {
+            throw FPError("Couldn't build the request for Claude.")
+        }
+        return Data(json.replacingOccurrences(of: "\"\(schemaPlaceholder)\"", with: blogSchemaJSON).utf8)
+    }
+
+    /// Turn the proxy's reply into the blog JSON, or throw. A placeholder reply throws
+    /// PlaceholderReply, which isTransient() treats as worth one more attempt.
+    static func parseBlog(data: Data, status: Int) throws -> [String: Any] {
         guard (200..<300).contains(status) else {
             throw ClaudeAPIError(status: status, body: String(data: data, encoding: .utf8) ?? "")
         }
@@ -204,29 +361,45 @@ when relevant material was on screen. Captions describe what's actually shown
               var blog = (try? JSONSerialization.jsonObject(with: blogData)) as? [String: Any] else {
             throw FPError("Claude's reply wasn't valid JSON. Try again.")
         }
-        // Stamp which build produced this post, so stale output is identifiable.
-        blog["generator"] = ["model": Config.model, "version": "\(Config.appVersion)-ios"]
+        if looksLikePlaceholder(blog) {
+            let usage = json["usage"] as? [String: Any] ?? [:]
+            let thinking = (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int
+            throw PlaceholderReply(outputTokens: usage["output_tokens"] as? Int, thinkingTokens: thinking)
+        }
+        // Stamp which build and model produced this post, and at what speed: the
+        // usage numbers show where a slow render spent its time.
+        let usage = json["usage"] as? [String: Any] ?? [:]
+        blog["generator"] = [
+            "model": json["model"] as? String ?? Config.model,
+            "version": "\(Config.appVersion)-ios",
+            "speed": usage["speed"] as? String ?? "",
+            "outputTokens": usage["output_tokens"] as? Int ?? 0,
+            "thinkingTokens": (usage["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? 0,
+            "inputTokens": usage["input_tokens"] as? Int ?? 0,
+        ] as [String: Any]
         return blog
     }
 
-    static func generateBlogWithRetry(transcript: [Snippet], frames: [Frame], meta: VideoMeta) async throws -> [String: Any] {
-        var last: Error = FPError("Claude request failed.")
-        for attempt in 0..<3 {
-            do {
-                return try await generateBlog(transcript: transcript, frames: frames, meta: meta)
-            } catch {
-                last = error
-                if !isTransient(error) || attempt == 2 { throw error }
-                try await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1)))
-            }
-        }
-        throw last
+    /// A reply that fills the schema with stand-ins ("x") instead of writing the post.
+    /// One real render on 2026-11-25 came back like that: title, subtitle and takeaways
+    /// all "x", and a single section holding only an image. Never save or publish one.
+    static func looksLikePlaceholder(_ blog: [String: Any]) -> Bool {
+        let title = (blog["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sections = blog["sections"] as? [[String: Any]] ?? []
+        let prose = sections
+            .flatMap { $0["blocks"] as? [[String: Any]] ?? [] }
+            .filter { $0["type"] as? String == "paragraph" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+        return title.count < 4 || sections.count < 2 || prose.count < 400
     }
 
     /// Retry what the Anthropic SDKs retry: 408/409/429/5xx and dropped
     /// connections. Not 504 (FarziPedia's server giving up after 10 minutes)
-    /// or a timeout: repeating those would just triple the wait.
-    private static func isTransient(_ error: Error) -> Bool {
+    /// or a timeout: repeating those would just triple the wait. A placeholder
+    /// reply is retried too.
+    static func isTransient(_ error: Error) -> Bool {
+        if error is PlaceholderReply { return true }
         if let e = error as? ClaudeAPIError {
             return [408, 409, 429].contains(e.status) || ((500...599).contains(e.status) && e.status != 504)
         }
@@ -238,36 +411,25 @@ when relevant material was on screen. Captions describe what's actually shown
 
     // MARK: - Publish
 
-    /// Upload blog + frames to farzipedia.com so it shows in the public library.
-    /// Returns the public URL of the folio.
-    static func uploadFolio(blog: [String: Any], frames: [Frame], jobId: String) async throws -> URL {
-        let body: [String: Any] = [
+    /// The /v1/folios upload that puts a post in farzipedia.com's public library.
+    static func folioBody(blog: [String: Any], frames: [Frame], jobId: String) -> [String: Any] {
+        [
             "job_id": jobId,
             "blog": blog,
             "frames": frames.map { ["timestamp": $0.timestamp, "dataB64": $0.base64, "mediaType": "image/jpeg"] },
         ]
-        let host = await base()
-        var req = URLRequest(url: host.appendingPathComponent("v1/folios"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, resp) = try await session.data(for: req)
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw FPError("Folio upload failed \(status): \(text.prefix(300))")
-        }
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let path = json?["url"] as? String ?? ""
-        if path.hasPrefix("http"), let u = URL(string: path) { return u }
-        return URL(string: host.absoluteString + path) ?? host
     }
 
     /// Port of the extension's friendlyError(). Claude failures are classified
     /// by status code and error type only: bare substrings like "rate" or
     /// "401" also match "generate", request ids and YouTube errors.
     static func friendlyError(_ error: Error) -> String {
+        if let e = error as? PlaceholderReply {
+            return "Claude couldn't write this one: it sent back a blank draft on every try. Render the video again. (Details: \(e.errorDescription ?? ""))"
+        }
+        if let e = error as? URLError, e.code == .cancelled {
+            return "FarziPedia was closed before the post was written. Render the video again."
+        }
         let raw = error.localizedDescription
         let lower = raw.lowercased()
         if let e = error as? ClaudeAPIError {
@@ -288,6 +450,16 @@ when relevant material was on screen. Captions describe what's actually shown
             }
         }
         return raw.count > 400 ? String(raw.prefix(400)) + "…" : raw
+    }
+}
+
+/// Claude answered with stand-in text instead of a post (see looksLikePlaceholder).
+/// The token counts go in the message so a screenshot of the error says why.
+struct PlaceholderReply: LocalizedError {
+    var outputTokens: Int?
+    var thinkingTokens: Int?
+    var errorDescription: String? {
+        "Claude returned a placeholder draft (output \(outputTokens.map(String.init) ?? "?") tokens, thinking \(thinkingTokens.map(String.init) ?? "0"))."
     }
 }
 

@@ -14,8 +14,10 @@ struct RenderView: View {
             ParchmentBackground()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    // capture.js shows only the player, so the frame is just the video.
                     WebViewHost(webView: job.webView)
-                        .frame(height: 300)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .background(Color.black)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.sepia.opacity(0.4)))
 
@@ -31,10 +33,14 @@ struct RenderView: View {
                     }
 
                     switch job.state {
-                    case .running, .done:
+                    case .running, .writing, .done:
                         progress
                     case .failed(let msg):
                         failure(msg)
+                    }
+
+                    if !job.visibleFacts.isEmpty {
+                        notanda
                     }
 
                     if !job.warnings.isEmpty {
@@ -63,6 +69,48 @@ struct RenderView: View {
         }
     }
 
+    /// Facts from the video, appearing as capture passes the moment each comes up.
+    private var notanda: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Notanda")
+                    .font(Theme.serif(13, .semibold))
+                    .tracking(3)
+                    .textCase(.uppercase)
+                    .foregroundStyle(Theme.sepia)
+                Text("things worth noting")
+                    .font(Theme.serif(13).italic())
+                    .foregroundStyle(Theme.inkSoft)
+            }
+            ForEach(job.visibleFacts) { fact in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(fmtTs(fact.timestamp))
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.vermillion)
+                        .frame(minWidth: 38, alignment: .leading)
+                    Text(fact.fact)
+                        .font(Theme.serif(16))
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.parchmentLight.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.sepia.opacity(0.25)))
+        .animation(.easeOut(duration: 0.45), value: job.visibleFacts.count)
+    }
+
+    /// Capture needs the app open; writing doesn't.
+    private var leaveHint: String {
+        if case .writing = job.state {
+            return "thou mayest leave; FarziPedia shall notify thee when thy codex is ready"
+        }
+        return "keep the app open while it captures"
+    }
+
     private var progress: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("whilst the master sketcheth thy codex…")
@@ -74,7 +122,7 @@ struct RenderView: View {
                 .font(Theme.serif(16))
                 .foregroundStyle(Theme.ink)
             TimelineView(.periodic(from: job.startedAt, by: 1)) { ctx in
-                Text("\(fmtTs(ctx.date.timeIntervalSince(job.startedAt))) elapsed · keep the app open")
+                Text("\(fmtTs(ctx.date.timeIntervalSince(job.startedAt))) elapsed · \(leaveHint)")
                     .font(Theme.serif(13))
                     .foregroundStyle(Theme.inkSoft)
             }

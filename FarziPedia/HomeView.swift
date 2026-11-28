@@ -4,6 +4,10 @@ struct HomeView: View {
     @EnvironmentObject private var store: CodexStore
     @State private var path: [Route] = []
     @State private var link = ""
+    @State private var showSignIn = false
+    /// Offer Google sign-in once, on first launch; afterwards it's the link under the button.
+    @AppStorage("fp.offeredYouTubeSignIn") private var offeredSignIn = false
+    @ObservedObject private var youtube = YouTubeAccount.shared
 
     private var videoId: String? { YouTubeLink.videoId(from: link) }
 
@@ -18,8 +22,12 @@ struct HomeView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
 
-                    if !store.summaries.isEmpty {
+                    if !store.summaries.isEmpty || !store.pending.isEmpty {
                         Section {
+                            ForEach(store.pending) { p in
+                                PendingRow(pending: p)
+                                    .listRowBackground(Theme.parchmentLight.opacity(0.6))
+                            }
                             ForEach(store.summaries) { s in
                                 NavigationLink(value: Route.codex(s.id)) {
                                     LibraryRow(summary: s)
@@ -52,6 +60,23 @@ struct HomeView: View {
                 }
             }
         }
+        .sheet(isPresented: $showSignIn) { YouTubeSignInView() }
+        .task {
+            await youtube.refresh()
+            if !youtube.signedIn && !offeredSignIn {
+                offeredSignIn = true
+                showSignIn = true
+            }
+        }
+        // A tapped "Thy codex is ready" notification opens that codex.
+        .onReceive(NotificationCenter.default.publisher(for: .fpOpenCodex)) { note in
+            guard let id = note.object as? String, store.summary(id) != nil else { return }
+            path = [.codex(id)]
+        }
+        // Codices written while the app was away; refresh the in-progress rows on return.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            store.refreshPending()
+        }
     }
 
     /// Title page: inscription, wordmark, motto, ornament, then the link field.
@@ -71,7 +96,20 @@ struct HomeView: View {
                 .padding(.top, 6)
             OrnamentRule()
                 .padding(.top, 18)
-                .padding(.bottom, 22)
+                .padding(.bottom, 16)
+
+            // What to do, in Latin, then the plain gloss.
+            Text("Da mihi pelliculam, reddam tibi codicem.")
+                .font(Theme.serif(16, .semibold).italic())
+                .foregroundStyle(Theme.vermillion)
+                .multilineTextAlignment(.center)
+            Text("Give me a video, and I shall render thee a codex: a beautiful, illustrated blog of its wisdom.")
+                .font(Theme.serif(15))
+                .foregroundStyle(Theme.inkSoft)
+                .multilineTextAlignment(.center)
+                .padding(.top, 6)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 20)
 
             VStack(spacing: 14) {
                 linkField
@@ -84,10 +122,31 @@ struct HomeView: View {
                     .buttonStyle(WaxButtonStyle())
                     .disabled(videoId == nil)
                     .opacity(videoId == nil ? 0.5 : 1)
+                youtubeSignIn
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 8)
+    }
+
+    /// YouTube Premium removes the ads that otherwise interrupt capture.
+    @ViewBuilder private var youtubeSignIn: some View {
+        if youtube.signedIn {
+            HStack(spacing: 6) {
+                Text("Signed in to YouTube ✓")
+                Text("·")
+                Button("Sign out") { Task { await youtube.signOut() } }
+                    .buttonStyle(.borderless)
+                    .tint(Theme.vermillion)
+            }
+            .font(Theme.serif(14).italic())
+            .foregroundStyle(Theme.sepia)
+        } else {
+            Button("Have YouTube Premium? Sign in to skip the ads") { showSignIn = true }
+                .buttonStyle(.borderless)
+                .font(Theme.serif(14).italic())
+                .tint(Theme.sepia)
+        }
     }
 
     private var linkField: some View {
@@ -116,6 +175,33 @@ struct HomeView: View {
         guard videoId != nil else { return }
         path.append(.render(link))
         link = ""
+    }
+}
+
+/// A render whose post is still being written in the background.
+private struct PendingRow: View {
+    let pending: PendingCodex
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Theme.parchmentDark
+                ProgressView().tint(Theme.vermillion)
+            }
+            .frame(width: 88, height: 50)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(pending.title)
+                    .font(Theme.serif(16, .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(2)
+                Text("the scribe writeth…")
+                    .font(Theme.serif(13).italic())
+                    .foregroundStyle(Theme.inkSoft)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

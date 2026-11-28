@@ -12,6 +12,46 @@
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
   // ==========================================================================
+  //   Video only. The app shows this page in a 16:9 frame while it works, so
+  //   cover the rest of YouTube's mobile site (header, title, comments, popups:
+  //   all inside ytm-app) with the player, pinned to fill the view. ytm-app is
+  //   made invisible, not removed, so the page lays out and behaves exactly as
+  //   before. Player controls stay, so "Skip ad" works.
+  //
+  //   Sized with 100vw/100vh, the video sat too low in the app's web view
+  //   (black band on top, bottom cut off). So sizes come from inset: 0, and
+  //   the <video> itself is pinned over the player's own inline size and
+  //   offset, letterboxed with object-fit.
+  // ==========================================================================
+  (function videoOnly() {
+    const s = document.createElement('style');
+    s.id = 'fp-video-only';
+    s.textContent = `
+      ytm-app { visibility: hidden !important; pointer-events: none !important; }
+      #global-loader, #watch7-content, .ytp-unmute { display: none !important; }
+      /* captions the transcript step switches on; the player still fetches them */
+      .ytp-caption-window-container, .caption-window { visibility: hidden !important; opacity: 0 !important; }
+      html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; }
+      #player-container-id {
+        position: fixed !important; inset: 0 !important; width: auto !important; height: auto !important;
+        min-height: 0 !important; max-height: none !important; padding: 0 !important; margin: 0 !important;
+        transform: none !important; z-index: 2147483647 !important; background: #000 !important;
+        visibility: visible !important; pointer-events: auto !important;
+      }
+      #player-container-id #player, #movie_player, #movie_player .html5-video-container {
+        position: absolute !important; inset: 0 !important; width: auto !important; height: auto !important;
+        padding: 0 !important; margin: 0 !important; transform: none !important;
+      }
+      #movie_player video {
+        position: absolute !important; left: 0 !important; top: 0 !important;
+        width: 100% !important; height: 100% !important; object-fit: contain !important;
+        transform: none !important; margin: 0 !important;
+      }
+    `;
+    document.documentElement.appendChild(s);
+  })();
+
+  // ==========================================================================
   //   Passive timedtext capture. YouTube now signs caption URLs with a
   //   per-session token, so the most reliable transcript source is the
   //   player's own caption request. Hook fetch + XHR before YouTube's
@@ -343,15 +383,21 @@
       await sleep(300);
       if (track) { try { player.setOption('captions', 'track', { languageCode: track.languageCode }); } catch {} }
     };
+    // When the player answers, its signed request comes within a few seconds. In
+    // testing, when none came early, waiting the old 20 s didn't help, but a page
+    // reload (which the app does next) did. So give up after 12 s.
     const signed = () => timedtextUrls().filter(u => new URL(u, location.href).searchParams.get('pot'));
-    for (let i = 0; i < 40 && !signed().length; i++) {
-      if (i === 8 || i === 24) await reload();
+    for (let i = 0; i < 24 && !signed().length; i++) {
+      if (i === 6 || i === 14) {
+        if (v && v.paused) { try { await v.play(); } catch {} }
+        await reload();
+      }
       await sleep(500);
     }
     const urls = signed().reverse().slice(0, 3);
     const where = `${tracklist.length} tracks, best ${track ? track.languageCode + (track.kind === 'asr' ? ' (auto)' : '') : 'none'}`;
     if (!urls.length) {
-      throw new Error(`no signed caption request from the player in 20s (${where}, ${timedtextUrls().length} unsigned)`);
+      throw new Error(`no signed caption request from the player in 12s (${where}, ${timedtextUrls().length} unsigned)`);
     }
 
     // For each signed URL: first rewritten to the best track, then as it was.
@@ -464,8 +510,16 @@
     return true;
   }
 
-  function isAdShowing() {
-    return !!document.querySelector('.ad-showing, .ad-interrupting, .ytp-ad-player-overlay, .ytp-ad-text');
+  /** True while an ad holds the player. Given the real video's length, also
+   *  catches ads the class names miss: during an ad the <video> element plays
+   *  the ad, so its duration doesn't match (mid-roll ads start when a seek
+   *  crosses an ad break). */
+  function isAdShowing(expectedDuration) {
+    if (document.querySelector('.ad-showing, .ad-interrupting, .ytp-ad-player-overlay, .ytp-ad-text, ' +
+                               '.ytp-ad-preview-container, .ytp-ad-skip-button-container, .ytp-skip-ad-button')) return true;
+    const v = video();
+    return !!(expectedDuration > 0 && v && isFinite(v.duration) && v.duration > 0 &&
+              Math.abs(v.duration - expectedDuration) > 3);
   }
 
   async function preflight() {
@@ -475,7 +529,9 @@
 
     v.muted = true;
     v.playsInline = true;
-    try { document.getElementById('movie_player')?.setPlaybackQualityRange?.('hd1080', 'hd1080'); } catch {}
+    // 720p: frames are scaled to 1280 px wide anyway, and each seek then loads
+    // about half the data it would at 1080p.
+    try { document.getElementById('movie_player')?.setPlaybackQualityRange?.('hd720', 'hd720'); } catch {}
     if (v.readyState < 2) {
       try { await v.play(); } catch {}
       for (let i = 0; i < 20 && v.readyState < 2; i++) await sleep(400);
@@ -487,6 +543,21 @@
     const r = v.getBoundingClientRect();
     if (r.width < 100 || r.height < 60) return { ok: false, reason: 'Video player is hidden or too small.' };
     return { ok: true, duration: v.duration };
+  }
+
+  /** iOS app only: iOS suspends the page's media while the app is in the
+   *  background, and afterwards seeks never fire 'seeked'. A short muted play
+   *  restarts the media pipeline. */
+  async function wake() {
+    const v = video();
+    if (!v) return false;
+    v.muted = true;
+    v.playsInline = true;
+    try { await v.play(); } catch {}
+    for (let i = 0; i < 10 && v.readyState < 3; i++) await sleep(200);
+    await sleep(300);
+    v.pause();
+    return v.readyState >= 2;
   }
 
   function brightnessOf(ctx, w, h) {
@@ -506,21 +577,32 @@
     v.pause();
     window.scrollTo(0, 0);
 
+    const seekStart = performance.now();
+    let nudged = false;
     await new Promise((resolve, reject) => {
       const safeT = Math.min(Math.max(0.1, t), (v.duration || t + 1) - 0.5);
       if (Math.abs(v.currentTime - safeT) < 0.05) return resolve();
-      const timer = setTimeout(() => { cleanup(); reject(new Error(`Seek to ${t}s timed out.`)); }, 10000);
+      // In testing most seeks took 0.1-2 s, a nudged one up to 8 s, and a stuck one never
+      // finished but the retry after wake() took well under a second. So give up at 6 s.
+      const timer = setTimeout(() => { cleanup(); reject(new Error(`Seek to ${t}s timed out.`)); }, 6000);
+      // A paused player now and then never loads the new position, and the seek sits
+      // until the timeout (then wake() and a retry). Most seeks finish in about a
+      // second, so after 2 s play muted for a moment to get its media moving.
+      const nudge = setTimeout(() => { nudged = true; v.muted = true; v.play().catch(() => {}); }, 2000);
       const onSeeked = () => { cleanup(); resolve(); };
       const onError = () => { cleanup(); reject(new Error('Video errored during seek.')); };
       const cleanup = () => {
         v.removeEventListener('seeked', onSeeked);
         v.removeEventListener('error', onError);
         clearTimeout(timer);
+        clearTimeout(nudge);
       };
       v.addEventListener('seeked', onSeeked, { once: true });
       v.addEventListener('error', onError, { once: true });
       try { v.currentTime = safeT; } catch (e) { cleanup(); reject(e); }
     });
+    const seekMs = Math.round(performance.now() - seekStart);
+    if (nudged) v.pause();
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     await sleep(150);
 
@@ -529,6 +611,7 @@
       x: r.left, y: r.top, w: r.width, h: r.height,
       currentTime: v.currentTime,
       canvasB64: null, canvasBrightness: null, canvasError: null,
+      seekMs, nudged,
     };
 
     try {
@@ -541,14 +624,14 @@
       const ctx = c.getContext('2d');
       ctx.drawImage(v, 0, 0, cw, ch);
       out.canvasBrightness = brightnessOf(ctx, cw, ch);   // throws if tainted
-      out.canvasB64 = c.toDataURL('image/jpeg', 0.88).split(',')[1];
+      out.canvasB64 = c.toDataURL('image/jpeg', 0.82).split(',')[1];
     } catch (e) {
       out.canvasError = String(e?.message || e);
     }
     return out;
   }
 
-  const api = { readPlayerData, fetchTranscript, preflight, seekAndPrepare, restoreUi, isAdShowing };
+  const api = { readPlayerData, fetchTranscript, preflight, seekAndPrepare, restoreUi, isAdShowing, wake };
 
   window.__fp = {
     async call(name, args) {

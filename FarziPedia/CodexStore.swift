@@ -11,6 +11,12 @@ struct CodexSummary: Codable, Identifiable, Hashable {
     var publicURL: String?
 }
 
+struct PendingCodex: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let channel: String
+}
+
 /// Local library of rendered codices.
 ///
 /// Each codex is saved as Documents/codices/<id>.json in the same shape the
@@ -19,12 +25,18 @@ struct CodexSummary: Codable, Identifiable, Hashable {
 /// keep the library list fast without decoding every frame.
 @MainActor
 final class CodexStore: ObservableObject {
+    /// One store for the views and for BackgroundWriter, which saves codices that finish
+    /// while the app is in the background.
+    static let shared = CodexStore()
+
     @Published private(set) var summaries: [CodexSummary] = []
+    /// Renders whose post is still being written in the background, shown atop the library.
+    @Published private(set) var pending: [PendingCodex] = []
 
     private let dir: URL
     private var indexURL: URL { dir.appendingPathComponent("index.json") }
 
-    init() {
+    private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         dir = docs.appendingPathComponent("codices", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -33,6 +45,13 @@ final class CodexStore: ObservableObject {
             dec.dateDecodingStrategy = .iso8601
             summaries = (try? dec.decode([CodexSummary].self, from: data)) ?? []
         }
+        refreshPending()
+    }
+
+    func refreshPending() {
+        pending = BackgroundWriter.shared.pendingJobs()
+            .filter { $0.phase == .writing && summary($0.id) == nil }
+            .map { PendingCodex(id: $0.id, title: $0.meta.title, channel: $0.meta.channel) }
     }
 
     func save(id: String, blog: [String: Any], frames: [Frame], meta: VideoMeta, heroTimestamp: Double?) throws {
