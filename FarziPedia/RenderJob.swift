@@ -29,11 +29,8 @@ final class RenderJob: ObservableObject {
     @Published var warnings: [String] = []
     @Published var meta: VideoMeta?
     @Published var startedAt = Date()
-    /// Cool facts from the video, revealed as capture passes their moment.
+    /// Cool facts from the video; RenderView pops them up one at a time while it works.
     @Published var facts: [VideoFact] = []
-    /// How far through the video capture has got; facts up to here are shown.
-    @Published var factsUntil: Double = 0
-    var visibleFacts: [VideoFact] { facts.filter { $0.timestamp <= factsUntil } }
     private var factsTask: Task<Void, Never>?
 
     let webView: WKWebView
@@ -92,7 +89,6 @@ final class RenderJob: ObservableObject {
         frac = 0
         warnings = []
         facts = []
-        factsUntil = 0
         stageTimes = [:]
         startedAt = Date()
         guard let videoId = YouTubeLink.videoId(from: input) else {
@@ -176,7 +172,6 @@ final class RenderJob: ObservableObject {
                 try Task.checkCancellation()
                 try await waitUntilOnScreen()
                 update("capturing frame \(i + 1)/\(timestamps.count) (\(fmtTs(t)))", 0.16 + 0.55 * Double(i + 1) / Double(timestamps.count))
-                factsUntil = t
                 let frameStart = Date()
                 if let f = try await captureFrame(at: t) {
                     frames.append(f)
@@ -186,7 +181,6 @@ final class RenderJob: ObservableObject {
             stageTimes["adWait"] = (adWaitTotal * 10).rounded() / 10
             print("[FarziPedia] captured \(frames.count) frames in \(String(format: "%.1f", Date().timeIntervalSince(captureStart)))s, ads \(String(format: "%.1f", adWaitTotal))s")
             _ = try? await fp("restoreUi") as Bool
-            factsUntil = .infinity
             mark("captured")
 
             if frames.isEmpty {

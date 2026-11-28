@@ -35,12 +35,9 @@ struct RenderView: View {
                     switch job.state {
                     case .running, .writing, .done:
                         progress
+                        FactPopups(facts: job.facts)
                     case .failed(let msg):
                         failure(msg)
-                    }
-
-                    if !job.visibleFacts.isEmpty {
-                        notanda
                     }
 
                     if !job.warnings.isEmpty {
@@ -67,40 +64,6 @@ struct RenderView: View {
         .onChange(of: job.state) { _, state in
             if case .done(let id) = state { onDone(id) }
         }
-    }
-
-    /// Facts from the video, appearing as capture passes the moment each comes up.
-    private var notanda: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Notanda")
-                    .font(Theme.serif(13, .semibold))
-                    .tracking(3)
-                    .textCase(.uppercase)
-                    .foregroundStyle(Theme.sepia)
-                Text("things worth noting")
-                    .font(Theme.serif(13).italic())
-                    .foregroundStyle(Theme.inkSoft)
-            }
-            ForEach(job.visibleFacts) { fact in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(fmtTs(fact.timestamp))
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.vermillion)
-                        .frame(minWidth: 38, alignment: .leading)
-                    Text(fact.fact)
-                        .font(Theme.serif(16))
-                        .foregroundStyle(Theme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.parchmentLight.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.sepia.opacity(0.25)))
-        .animation(.easeOut(duration: 0.45), value: job.visibleFacts.count)
     }
 
     /// Capture needs the app open; writing doesn't.
@@ -140,6 +103,63 @@ struct RenderView: View {
                 .textSelection(.enabled)
             Button("Try again") { job.start(input: input, store: store) }
                 .buttonStyle(WaxButtonStyle())
+        }
+    }
+}
+
+/// Facts from the video, popping up one at a time while the render runs: each card
+/// rises into view, stays long enough to read, then gives way to the next, round
+/// and round until the codex is ready.
+private struct FactPopups: View {
+    let facts: [VideoFact]
+    @State private var index = 0
+    @State private var shown = false
+
+    var body: some View {
+        ZStack {
+            if shown, facts.indices.contains(index) {
+                card(facts[index].fact)
+                    .id(index)
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.92, anchor: .bottom).combined(with: .opacity).combined(with: .offset(y: 24)),
+                        removal: .opacity.combined(with: .offset(y: -12))))
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: facts.isEmpty ? 0 : 150, alignment: .top)
+        .task(id: facts.count) { await cycle() }
+    }
+
+    private func card(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("❧  Notandum")
+                .font(Theme.serif(12, .semibold))
+                .tracking(3)
+                .textCase(.uppercase)
+                .foregroundStyle(Theme.sepia)
+            Text(text)
+                .font(Theme.serif(18))
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.parchmentLight, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.sepia.opacity(0.3)))
+        .shadow(color: Theme.ink.opacity(0.12), radius: 12, y: 6)
+    }
+
+    /// Show each fact for about as long as it takes to read, then the next.
+    private func cycle() async {
+        guard !facts.isEmpty else { return }
+        index %= facts.count
+        while !Task.isCancelled {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) { shown = true }
+            let seconds = min(9, max(5, Double(facts[index].fact.count) / 18))
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if Task.isCancelled { break }
+            withAnimation(.easeIn(duration: 0.3)) { shown = false }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            index = (index + 1) % facts.count
         }
     }
 }
